@@ -1,0 +1,6 @@
+{
+  "name": "CarPlay Lite 車機開發工作台",
+  "description": "車用安卓機簡易版 CarPlay 風格 App 的互動式橫向駕駛畫面預覽、完整 Kotlin Android Studio 專案原始碼瀏覽器與 APK 打包安裝指南。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
