@@ -7,6 +7,7 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <meta name="theme-color" content="#000000" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>CarPlay Lite 車用儀表板</title>
@@ -30,16 +31,12 @@
       rel="stylesheet"
     />
 
-    <!-- Leaflet.js CDN -->
+    <!-- Leaflet.js CSS（無 crossorigin 避免 CORS 阻擋） -->
     <link
+      id="leafletCss"
       rel="stylesheet"
-      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-      crossorigin=""
+      href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
     />
-    <script
-      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-      crossorigin=""
-    ></script>
 
     <style>
       :root {
@@ -111,10 +108,24 @@
       }
 
       #map {
+        position: absolute;
+        inset: 0;
         width: 100%;
         height: 100%;
+        min-height: 220px;
         background-color: #0b0d12;
         z-index: 1;
+      }
+
+      /* 夜間模式反色濾鏡（套用於 OSM 底圖，不影響藍點標記與 UI） */
+      #map.osm-dark .leaflet-tile-pane {
+        filter: invert(92%) hue-rotate(180deg) brightness(0.94) contrast(0.96) saturate(0.75);
+      }
+
+      /* 確保圖磚背景與平滑載入 */
+      .leaflet-container {
+        background: #0b0d12 !important;
+        font-family: var(--font-sans) !important;
       }
 
       /* 隱藏預設 Leaflet 醜陋控制框並美化版權列 */
@@ -345,7 +356,7 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 10px;
+        gap: 12px;
         padding: 24px;
         text-align: center;
         background: #0d0f14;
@@ -354,6 +365,23 @@
 
       .map-fallback.show {
         display: flex;
+      }
+
+      .retry-map-btn {
+        height: 44px;
+        padding: 0 20px;
+        border: 1px solid var(--border-strong);
+        border-radius: 12px;
+        background: var(--bg-control);
+        color: var(--text-primary);
+        font-family: var(--font-sans);
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+
+      .retry-map-btn:hover {
+        background: var(--bg-control-hover);
       }
 
       /* 自訂 GPS 定位藍點 */
@@ -699,12 +727,15 @@
         <div id="map"></div>
 
         <div id="mapFallback" class="map-fallback">
-          <p style="font-size: 16px; font-weight: 700; color: #f5f7fa">
-            地圖元件尚未載入
+          <p id="mapFallbackTitle" style="font-size: 16px; font-weight: 700; color: #f5f7fa">
+            正在載入地圖元件…
           </p>
-          <p style="font-size: 13px">
-            請確認車機已連線網路，仍可直接點擊下方按鈕開啟 Google 地圖導航。
+          <p id="mapFallbackDesc" style="font-size: 13px; max-width: 340px; line-height: 1.6">
+            請稍候，正在連線地圖伺服器。若長時間未顯示，請檢查網路或重新載入。
           </p>
+          <button id="btnRetryMap" type="button" class="retry-map-btn">
+            重新載入地圖
+          </button>
         </div>
 
         <!-- 頂部搜尋與螢幕恆亮按鈕 -->
@@ -778,6 +809,21 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                 <line x1="5" y1="12" x2="19" y2="12"></line>
               </svg>
+            </button>
+            <button
+              id="btnLayer"
+              type="button"
+              class="map-tool-btn"
+              style="width: auto; padding: 0 14px; font-size: 13px; font-weight: 500; gap: 6px; white-space: nowrap;"
+              aria-label="切換地圖底圖樣式"
+              title="切換深色 / 夜間街道 / 日間街道底圖"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 18px; height: 18px;">
+                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                <polyline points="2 17 12 22 22 17"></polyline>
+                <polyline points="2 12 12 17 22 12"></polyline>
+              </svg>
+              <span id="layerLabel">深色地圖</span>
             </button>
           </div>
 
@@ -993,9 +1039,13 @@
         );
 
         // ==============================
-        // 3. Leaflet.js 深色地圖 + 即時 GPS + 時速表
+        // 3. Leaflet.js 多 CDN 自動備援 + 多底圖自動切換 + 即時 GPS + 時速表
         // ==============================
+        const mapEl = document.getElementById("map");
         const mapFallbackEl = document.getElementById("mapFallback");
+        const mapFallbackTitle = document.getElementById("mapFallbackTitle");
+        const mapFallbackDesc = document.getElementById("mapFallbackDesc");
+        const btnRetryMap = document.getElementById("btnRetryMap");
         const gpsStatusTextEl = document.getElementById("gpsStatusText");
         const gpsAccuracyEl = document.getElementById("gpsAccuracy");
         const speedValueEl = document.getElementById("speedValue");
@@ -1003,9 +1053,72 @@
         const btnLocate = document.getElementById("btnLocate");
         const btnZoomIn = document.getElementById("btnZoomIn");
         const btnZoomOut = document.getElementById("btnZoomOut");
+        const btnLayer = document.getElementById("btnLayer");
+        const layerLabel = document.getElementById("layerLabel");
         const btnGoogleNav = document.getElementById("btnGoogleNav");
         const searchForm = document.getElementById("searchForm");
         const destInput = document.getElementById("destInput");
+
+        // Leaflet JS/CSS 多組 CDN 備援（避免單一 CDN 失效導致空白）
+        const LEAFLET_CDNS = [
+          {
+            js: "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js",
+            css: "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css",
+          },
+          {
+            js: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js",
+            css: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css",
+          },
+          {
+            js: "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+            css: "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
+          },
+        ];
+
+        // 三組免 API Key 地圖圖磚（預設 CARTO 深色，失敗自動切換 OSM 夜間與 Esri 深色）
+        const TILE_PROVIDERS = [
+          {
+            id: "carto-dark",
+            label: "深色地圖",
+            url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+            options: {
+              subdomains: "abcd",
+              maxZoom: 19,
+              attribution: "&copy; OpenStreetMap &copy; CARTO",
+            },
+            darkFilter: false,
+          },
+          {
+            id: "osm-dark",
+            label: "夜間街道",
+            url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            options: {
+              maxZoom: 19,
+              attribution: "&copy; OpenStreetMap contributors",
+            },
+            darkFilter: true,
+          },
+          {
+            id: "esri-dark",
+            label: "極簡深灰",
+            url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+            options: {
+              maxZoom: 16,
+              attribution: "Tiles &copy; Esri",
+            },
+            darkFilter: false,
+          },
+          {
+            id: "osm-light",
+            label: "日間街道",
+            url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            options: {
+              maxZoom: 19,
+              attribution: "&copy; OpenStreetMap contributors",
+            },
+            darkFilter: false,
+          },
+        ];
 
         // 預設座標：台北 101（尚未取得衛星定位時顯示）
         const DEFAULT_COORDS = [25.033964, 121.564468];
@@ -1016,7 +1129,12 @@
 
         let map = null;
         let userMarker = null;
+        let destMarker = null;
         let accuracyCircle = null;
+        let currentTileLayer = null;
+        let activeProviderIdx = 0;
+        let tileErrorCount = 0;
+        let autoFallbackTried = new Set();
 
         function updateGoogleNavLink() {
           const dest = targetDestination.trim();
@@ -1041,27 +1159,115 @@
           btnLocate.classList.toggle("following", following);
         }
 
-        function initMap() {
-          if (typeof window.L === "undefined") {
+        function applyTileProvider(index, isAutoFallback) {
+          if (!map) return;
+          activeProviderIdx = index % TILE_PROVIDERS.length;
+          const provider = TILE_PROVIDERS[activeProviderIdx];
+          tileErrorCount = 0;
+
+          if (currentTileLayer) {
+            map.removeLayer(currentTileLayer);
+          }
+
+          mapEl.classList.toggle("osm-dark", provider.darkFilter);
+          layerLabel.textContent = provider.label;
+
+          currentTileLayer = L.tileLayer(provider.url, provider.options);
+
+          currentTileLayer.on("tileload", () => {
+            tileErrorCount = 0;
+            mapFallbackEl.classList.remove("show");
+          });
+
+          currentTileLayer.on("tileerror", () => {
+            tileErrorCount += 1;
+            // 若連續載入多張圖磚失敗，自動切換到下一組圖磚伺服器
+            if (tileErrorCount >= 4 && !autoFallbackTried.has(activeProviderIdx)) {
+              autoFallbackTried.add(activeProviderIdx);
+              const nextIdx = (activeProviderIdx + 1) % TILE_PROVIDERS.length;
+              if (!autoFallbackTried.has(nextIdx) && TILE_PROVIDERS[nextIdx].id !== "osm-light") {
+                gpsStatusTextEl.textContent = `已自動切換：${TILE_PROVIDERS[nextIdx].label}`;
+                applyTileProvider(nextIdx, true);
+              }
+            }
+          });
+
+          currentTileLayer.addTo(map);
+          if (!isAutoFallback) {
+            gpsStatusTextEl.textContent = hasRealFix
+              ? `底圖：${provider.label}`
+              : `已切換：${provider.label}`;
+          }
+        }
+
+        function loadScript(src) {
+          return new Promise((resolve, reject) => {
+            const existing = document.querySelector(`script[data-leaflet-src="${src}"]`);
+            if (existing) existing.remove();
+            const script = document.createElement("script");
+            script.src = src;
+            script.async = true;
+            script.setAttribute("data-leaflet-src", src);
+            script.onload = () => resolve();
+            script.onerror = () => reject(new Error("Script load failed: " + src));
+            document.head.appendChild(script);
+          });
+        }
+
+        function ensureLeafletCss(href) {
+          const cssLink = document.getElementById("leafletCss");
+          if (cssLink && cssLink.getAttribute("href") !== href) {
+            cssLink.setAttribute("href", href);
+          }
+        }
+
+        async function loadLeafletWithFallback() {
+          if (typeof window.L !== "undefined") return true;
+
+          mapFallbackEl.classList.add("show");
+          mapFallbackTitle.textContent = "正在載入地圖元件…";
+          mapFallbackDesc.textContent = "正在嘗試連線 CDN 伺服器，請稍候。";
+
+          for (const cdn of LEAFLET_CDNS) {
+            try {
+              ensureLeafletCss(cdn.css);
+              await loadScript(cdn.js);
+              if (typeof window.L !== "undefined") {
+                return true;
+              }
+            } catch (_err) {
+              // 繼續嘗試下一組 CDN
+            }
+          }
+          return false;
+        }
+
+        async function initMap() {
+          const ready = await loadLeafletWithFallback();
+          if (!ready) {
             mapFallbackEl.classList.add("show");
+            mapFallbackTitle.textContent = "地圖元件無法載入";
+            mapFallbackDesc.textContent =
+              "請確認網路連線是否正常（或可能被防火牆／離線環境阻擋）。仍可直接點擊右下方「開啟 Google 地圖導航」。";
+            return;
+          }
+
+          mapFallbackEl.classList.remove("show");
+
+          if (map) {
+            map.invalidateSize();
             return;
           }
 
           map = L.map("map", {
-            center: DEFAULT_COORDS,
+            center: currentCoords,
             zoom: 15,
             zoomControl: false,
             attributionControl: true,
           });
 
-          L.tileLayer(
-            "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-            {
-              subdomains: "abcd",
-              maxZoom: 19,
-              attribution: "&copy; OpenStreetMap &copy; CARTO",
-            }
-          ).addTo(map);
+          // 預設先用「夜間街道 (OSM + 深色濾鏡)」確保全球與各網路環境穩定顯示
+          applyTileProvider(1, true);
 
           const gpsIcon = L.divIcon({
             className: "gps-marker-custom",
@@ -1070,34 +1276,41 @@
             iconAnchor: [12, 12],
           });
 
-          userMarker = L.marker(DEFAULT_COORDS, { icon: gpsIcon }).addTo(map);
-          accuracyCircle = L.circle(DEFAULT_COORDS, {
+          userMarker = L.marker(currentCoords, { icon: gpsIcon }).addTo(map);
+          accuracyCircle = L.circle(currentCoords, {
             radius: 40,
             color: "#2f7cf6",
-            weight: 1,
-            opacity: 0.45,
+            weight: 1.5,
+            opacity: 0.5,
             fillColor: "#2f7cf6",
-            fillOpacity: 0.12,
+            fillOpacity: 0.14,
           }).addTo(map);
 
           map.on("dragstart", () => setFollowState(false));
 
+          // 使用 ResizeObserver + 多段延遲確保容器尺寸變化後地圖完整重繪
+          if (typeof ResizeObserver !== "undefined") {
+            const ro = new ResizeObserver(() => {
+              if (map) map.invalidateSize({ pan: false });
+            });
+            ro.observe(mapEl);
+          }
+
           window.addEventListener("resize", () => {
-            if (map) {
-              setTimeout(() => map.invalidateSize(), 120);
-            }
+            if (map) setTimeout(() => map.invalidateSize({ pan: false }), 120);
           });
 
-          setTimeout(() => {
-            if (map) map.invalidateSize();
-          }, 200);
+          [100, 350, 800].forEach((ms) => {
+            setTimeout(() => {
+              if (map) map.invalidateSize({ pan: false });
+            }, ms);
+          });
         }
 
         function updateSpeedometer(speedMs) {
           let kmh = 0;
           if (typeof speedMs === "number" && Number.isFinite(speedMs) && speedMs >= 0) {
             kmh = speedMs * 3.6;
-            // 過濾極低速衛星漂移雜訊
             if (kmh < 1.2) kmh = 0;
           }
           const rounded = Math.round(kmh);
@@ -1132,11 +1345,11 @@
         }
 
         function onGpsError(error) {
-          let msg = "無法取得 GPS 定位";
+          let msg = "未取得 GPS，顯示預設位置";
           if (error && error.code === 1) {
-            msg = "未授權定位權限";
+            msg = "未授權定位（顯示台北）";
           } else if (error && error.code === 3) {
-            msg = "GPS 訊號逾時，持續重試中";
+            msg = "GPS 訊號逾時，重試中";
           }
           gpsStatusTextEl.textContent = msg;
           gpsAccuracyEl.textContent = "待取得訊號";
@@ -1159,6 +1372,11 @@
           }
         }
 
+        btnRetryMap.addEventListener("click", () => {
+          autoFallbackTried.clear();
+          initMap();
+        });
+
         btnLocate.addEventListener("click", () => {
           setFollowState(true);
           if (map) {
@@ -1170,9 +1388,7 @@
                 enableHighAccuracy: true,
                 timeout: 8000,
               });
-            } catch (_err) {
-              // 忽略
-            }
+            } catch (_err) {}
           }
         });
 
@@ -1184,15 +1400,50 @@
           if (map) map.zoomOut();
         });
 
-        searchForm.addEventListener("submit", (e) => {
+        btnLayer.addEventListener("click", () => {
+          autoFallbackTried.clear();
+          applyTileProvider((activeProviderIdx + 1) % TILE_PROVIDERS.length, false);
+        });
+
+        searchForm.addEventListener("submit", async (e) => {
           e.preventDefault();
           const val = destInput.value.trim();
           targetDestination = val;
           updateGoogleNavLink();
-          if (val) {
-            gpsStatusTextEl.textContent = `目的地：${val}`;
-            destInput.blur();
+          if (!val) return;
+          destInput.blur();
+          gpsStatusTextEl.textContent = `正在搜尋：${val}`;
+
+          // 同步使用 OpenStreetMap Nominatim 移動地圖並標示目的地
+          try {
+            const resp = await fetch(
+              `https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=zh-TW&q=${encodeURIComponent(
+                val
+              )}`
+            );
+            const data = await resp.json();
+            if (Array.isArray(data) && data.length > 0 && map) {
+              const lat = parseFloat(data[0].lat);
+              const lon = parseFloat(data[0].lon);
+              if (Number.isFinite(lat) && Number.isFinite(lon)) {
+                setFollowState(false);
+                if (destMarker) map.removeLayer(destMarker);
+                destMarker = L.circleMarker([lat, lon], {
+                  radius: 9,
+                  color: "#ffffff",
+                  weight: 2.5,
+                  fillColor: "#ef4444",
+                  fillOpacity: 1,
+                }).addTo(map);
+                map.setView([lat, lon], 15, { animate: true });
+                gpsStatusTextEl.textContent = `目的地：${val}`;
+                return;
+              }
+            }
+          } catch (_err) {
+            // 若搜尋服務失敗，仍保留 Google 地圖導航連結
           }
+          gpsStatusTextEl.textContent = `目的地已設定：${val}`;
         });
 
         destInput.addEventListener("input", () => {
